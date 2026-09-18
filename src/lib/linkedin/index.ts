@@ -7,6 +7,9 @@ export { extractJob, scrapeJob, waitForJobContent } from "./registry";
 export { buildDomDiagnostics } from "./diagnostics";
 export { candidateDocuments } from "./dom";
 export { scanAllJobCards, scanJobCards } from "./list/registry";
+export { isLanguageSupported, NO_SIGNALS, readCardSignals, uiLanguage } from "./list/signals";
+export type { JobCardSignals } from "./list/signals";
+export { DECORATION_ATTR } from "./list/types";
 export type { JobCardRef, JobListAdapter, JobListScan } from "./list/types";
 export type {
   ExtractionContext,

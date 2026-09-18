@@ -33,3 +33,10 @@ export interface JobListAdapter {
   readonly id: string;
   scan(doc: Document): JobListScan;
 }
+
+// Marks every node the extension injects into a job card (badge rows, chips,
+// the collapsed-card stub). Lives here rather than next to the renderer so the
+// signal reader can skip our own text without importing from src/content — a
+// chip reading "Promoted job hidden" must never be mistaken for LinkedIn's own
+// "Promoted" label.
+export const DECORATION_ATTR = "data-canvasjob";

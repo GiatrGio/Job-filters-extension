@@ -138,3 +138,29 @@
 - The CORS allowlist is driven by the extension ID, which changes between
   machines and between packed/unpacked installs. Dev requires pasting the
   unpacked ID into backend `ALLOWED_ORIGINS`; prod will use the Web Store ID.
+
+## List filters — hiding promoted / already-opened jobs (2026-09-18)
+
+Two opt-in switches in the side panel that collapse cards in LinkedIn's own
+results list. See the "List filters" section in CLAUDE.md for the rules; what
+is worth knowing while working on it:
+
+- **The old UI's virtualiser is the constraint.** `/jobs/search/` renders ~7 of
+  25 results in a sliding window, and it never renders them all at once — so
+  "render everything, then hide" is not available. Hiding the rendered cards
+  with `display: none` leaves the unrendered placeholders permanently blank
+  (measured: list stayed 2340px tall with nothing in it, scrolling included).
+  That is why cards collapse to a stub instead of being removed.
+- **Space recovered is per visible card, not per search.** A 134px card becomes
+  a 28px stub, but the 18 unrendered placeholders keep their reserved height
+  until they render, so the scrollbar shrinks less than the screen does. The win
+  is that the ads stop occupying the screen, not that the list gets shorter.
+- **`/jobs/search-results/` carries no promoted label**, so the promoted switch
+  is a no-op there by construction. If LinkedIn starts labelling them, the
+  lexicon in `signals.ts` should pick it up with no other change — worth
+  re-checking when that page next changes.
+- **The lexicon is English-only on purpose.** Every entry has to be read off a
+  live page in that locale. `document.documentElement.lang` gates it and the
+  panel explains the gap; guessing translations would hide the wrong jobs.
+- Revealing a card from its stub is session-scoped (cleared on navigation and
+  when a switch is toggled), deliberately: it is an undo, not a preference.

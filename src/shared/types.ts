@@ -472,3 +472,41 @@ export interface JobMemoryIndex {
   activeFiltersSig: string | null;
   jobs: Record<string, JobMemoryEntry>;
 }
+
+// --- List filters (hiding promoted / already-opened jobs) ------------------
+// Device-local preferences for what the content script collapses in LinkedIn's
+// own results list. Opt-in: both default to false, because changing a page the
+// user did not ask us to change is not something to do by default.
+
+export interface ListFilterSettings {
+  // LinkedIn's "Promoted" label — an ad slot the hirer paid for.
+  hidePromoted: boolean;
+  // Jobs the user has already opened. Answered primarily from OUR job memory
+  // (see JobMemoryIndex), which is language-independent and works on both of
+  // LinkedIn's results UIs, and additionally from LinkedIn's own "Viewed"
+  // label where we can read it.
+  hideOpened: boolean;
+}
+
+export const DEFAULT_LIST_FILTERS: ListFilterSettings = {
+  hidePromoted: false,
+  hideOpened: false,
+};
+
+// What the last decoration pass actually did, so the side panel can say
+// "3 of 7 hidden" instead of leaving a short list unexplained. Written by the
+// content script of the VISIBLE tab only — a background tab must not overwrite
+// the numbers for the list the user is looking at.
+export interface ListFilterStats {
+  // Cards the pass looked at in this document (a virtualised list renders only
+  // a window of its results, so this is "in view", not "in the search").
+  cards: number;
+  hiddenPromoted: number;
+  hiddenOpened: number;
+  // False when LinkedIn's UI language is one we have no label lexicon for. We
+  // then hide nothing rather than guess, and the panel explains why.
+  languageSupported: boolean;
+  // LinkedIn's UI language as the page declares it ('en', 'nl', …).
+  language: string;
+  at: number;
+}

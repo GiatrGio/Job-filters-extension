@@ -29,22 +29,49 @@
 // sidesteps LinkedIn's Content-Security-Policy entirely.
 
 import { formatSeenDate, isVerdictCurrent, readJobMemory } from "@/lib/jobMemory";
-import { candidateDocuments, scanAllJobCards } from "@/lib/linkedin";
-import { JOB_MEMORY_KEY } from "@/lib/storage";
+import {
+  candidateDocuments,
+  DECORATION_ATTR,
+  getJobIdFromUrl,
+  isLanguageSupported,
+  NO_SIGNALS,
+  readCardSignals,
+  scanAllJobCards,
+  uiLanguage,
+} from "@/lib/linkedin";
+import type { JobCardSignals } from "@/lib/linkedin";
+import {
+  getListFilters,
+  JOB_MEMORY_KEY,
+  LIST_FILTERS_KEY,
+  setListFilterStats,
+} from "@/lib/storage";
+import { DEFAULT_LIST_FILTERS } from "@/shared/types";
 import type {
   JobEvidenceLine,
   JobMemoryEntry,
   JobMemoryIndex,
   JobTrackerSummary,
+  ListFilterSettings,
+  ListFilterStats,
 } from "@/shared/types";
 
 // Marks every node we create, so the observer can tell our own mutations apart
-// from LinkedIn's and we never react to ourselves.
-const OWNED_ATTR = "data-canvasjob";
+// from LinkedIn's and we never react to ourselves. Defined next to the list
+// adapters because the signal reader has to skip our text too.
+const OWNED_ATTR = DECORATION_ATTR;
 // Set on LinkedIn's own card element. Holds a signature of what we rendered, so
 // an unchanged card is skipped on the next pass.
 const STAMP_ATTR = "data-canvasjob-stamp";
 const ROW_ATTR = "data-canvasjob-badges";
+// A card the user asked us to hide. Its own children are switched off and a
+// one-line stub takes their place — see collapseCard().
+const COLLAPSED_ATTR = "data-canvasjob-collapsed";
+// Set on each of LinkedIn's own children while a card is collapsed. The value
+// is that child's previous inline `display`, so restoring is exact rather than
+// a guess at what LinkedIn had there.
+const CHILD_HIDDEN_ATTR = "data-canvasjob-hidden-child";
+const STUB_ATTR = "data-canvasjob-stub";
 
 // How many cards a single pass may (re)build. Scanning is cheap and a card that
 // is already up to date costs two attribute reads, so this only bounds the
@@ -436,6 +463,167 @@ function attachPopover(
   });
 }
 
+// --- collapsing a card the user asked to hide --------------------------------
+//
+// Treatment chosen on 2026-09-18 after measuring the alternative on the live
+// page: removing the card outright (`display: none` on LinkedIn's own list
+// item) is what competing extensions do, and it is why people are disappointed
+// by them. /jobs/search/ renders only 7 of 25 results in a sliding window, and
+// hiding those 7 left the list 2340px tall and COMPLETELY BLANK — the other 18
+// placeholders never rendered, scrolling included. With ad density measured at
+// 7 of 7 on the first screen, "hide promoted" would routinely empty the search.
+//
+// So a hidden card keeps its place in the list and shrinks to one line instead.
+// That recovers most of the height (a ~130px card becomes ~30px), can never
+// produce an empty list, and leaves the user a visible, one-click way back.
+
+type HideReason = "promoted" | "opened";
+
+const ICON_PROMOTED = "M3 11v2a1 1 0 0 0 1 1h3l5 4V6L7 10H4a1 1 0 0 0-1 1Z";
+const ICON_SEEN = "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z";
+const MAX_STUB_TITLE = 46;
+
+// cards-v1's ancestor walk is the strategy that also resolves the job-DETAILS
+// pane (it is the only way to reach a surface with no id attribute). Collapsing
+// the pane would hide the posting the user is reading, so nothing found that
+// way is ever collapsed. The cost is that the "more jobs for you" rails, which
+// the same walk finds, stay uncollapsed — a miss, where the other mistake is a
+// catastrophe.
+const PANE_SOURCE = "cards-v1:ancestor-walk";
+
+function truncate(text: string, max: number): string {
+  const clean = text.trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function stubLabel(reason: HideReason, entry: JobMemoryEntry | null): string {
+  const title = entry?.title ? truncate(entry.title, MAX_STUB_TITLE) : null;
+  if (reason === "promoted") return title ? `Promoted — ${title}` : "Promoted job";
+  const when = entry ? formatSeenDate(entry.lastSeenAt) : null;
+  if (title && when) return `${title} — opened ${when.toLowerCase()}`;
+  return when ? `Opened ${when.toLowerCase()}` : "Already opened";
+}
+
+function buildStub(
+  doc: Document,
+  reason: HideReason,
+  label: string,
+  onReveal: () => void,
+): HTMLElement {
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.setAttribute(OWNED_ATTR, "stub");
+  button.setAttribute(STUB_ATTR, label);
+  applyStyles(button, {
+    display: "flex",
+    "align-items": "center",
+    gap: "7px",
+    width: "100%",
+    "box-sizing": "border-box",
+    margin: "0",
+    padding: "6px 10px",
+    background: "#f4f4f5",
+    border: "1px solid #e4e4e7",
+    "border-radius": "6px",
+    color: "#52525b",
+    font: "inherit",
+    "font-size": "11px",
+    "line-height": "1.3",
+    "text-align": "left",
+    cursor: "pointer",
+    // Same reason as the badge row: LinkedIn lays a full-bleed link over most
+    // cards, and without a stacking context of our own every click on the stub
+    // would open the job we were asked to hide.
+    position: "relative",
+    "z-index": "2",
+  });
+
+  button.appendChild(createIcon(doc, reason === "promoted" ? ICON_PROMOTED : ICON_SEEN));
+
+  const text = doc.createElement("span");
+  applyStyles(text, { "flex-grow": "1", "min-width": "0", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" });
+  text.textContent = label;
+  button.appendChild(text);
+
+  const action = doc.createElement("span");
+  applyStyles(action, { "flex-shrink": "0", color: "#0f766e", "font-weight": "700" });
+  action.textContent = "Show";
+  button.appendChild(action);
+
+  button.setAttribute("aria-label", `${label}. Show this job.`);
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onReveal();
+  });
+
+  return button;
+}
+
+/**
+ * Switch off LinkedIn's own content for this card and put a one-line stub in
+ * its place. Idempotent, and deliberately re-run on every pass rather than
+ * trusted to a stamp: LinkedIn re-renders cards in place, and a child that
+ * arrives after we collapsed would otherwise pop back into a collapsed card.
+ */
+function collapseCard(
+  card: HTMLElement,
+  reason: HideReason,
+  entry: JobMemoryEntry | null,
+  onReveal: () => void,
+): void {
+  for (const child of Array.from(card.children)) {
+    if (!(child instanceof HTMLElement)) continue;
+    if (child.hasAttribute(OWNED_ATTR)) continue;
+    if (child.hasAttribute(CHILD_HIDDEN_ATTR)) continue;
+    // Remember what was there. Usually "", but LinkedIn does set inline
+    // display on some rows and we must give exactly that back.
+    child.setAttribute(CHILD_HIDDEN_ATTR, child.style.display);
+    child.style.setProperty("display", "none", "important");
+  }
+
+  // A collapsed card is one quiet line; chips about a job you cannot see are
+  // just noise.
+  removeRows(card);
+  card.removeAttribute(STAMP_ATTR);
+
+  const label = stubLabel(reason, entry);
+  const existing = card.querySelector<HTMLElement>(`[${STUB_ATTR}]`);
+  if (existing?.getAttribute(STUB_ATTR) === label) {
+    card.setAttribute(COLLAPSED_ATTR, reason);
+    return;
+  }
+  existing?.remove();
+  card.appendChild(buildStub(card.ownerDocument, reason, label, onReveal));
+  card.setAttribute(COLLAPSED_ATTR, reason);
+}
+
+/** Put a collapsed card back exactly as LinkedIn had it. */
+function restoreCard(card: HTMLElement): void {
+  for (const child of Array.from(card.querySelectorAll<HTMLElement>(`[${CHILD_HIDDEN_ATTR}]`))) {
+    const previous = child.getAttribute(CHILD_HIDDEN_ATTR) ?? "";
+    if (previous) child.style.setProperty("display", previous);
+    else child.style.removeProperty("display");
+    child.removeAttribute(CHILD_HIDDEN_ATTR);
+  }
+  for (const stub of Array.from(card.querySelectorAll(`[${STUB_ATTR}]`))) stub.remove();
+  card.removeAttribute(COLLAPSED_ATTR);
+}
+
+function hideReasonFor(
+  entry: JobMemoryEntry | null,
+  signals: JobCardSignals,
+  settings: ListFilterSettings,
+): HideReason | null {
+  if (settings.hidePromoted && signals.promoted) return "promoted";
+  // Our own visit record comes first in spirit: it is language-independent and
+  // works on both results UIs, where LinkedIn's "Viewed" label is neither.
+  // Reading their label too just widens the net to jobs opened on another
+  // device or before the extension was installed.
+  if (settings.hideOpened && ((entry?.visits ?? 0) > 0 || signals.viewed)) return "opened";
+  return null;
+}
+
 // --- the decoration pass -----------------------------------------------------
 
 export interface DecorationStats {
@@ -444,18 +632,58 @@ export interface DecorationStats {
   cleared: number;
   // True when the pass hit its budget and cards are still waiting.
   truncated: boolean;
+  hiddenPromoted: number;
+  hiddenOpened: number;
+  // False when LinkedIn's UI language has no verified label lexicon. We then
+  // read no signals at all rather than guess — see list/signals.ts.
+  languageSupported: boolean;
+  language: string;
+}
+
+export interface DecorationOptions {
+  settings?: ListFilterSettings;
+  // Jobs the user re-opened from a stub. Session-scoped and cleared on the next
+  // search: an undo, not a preference.
+  revealed?: Set<string>;
+  onReveal?: (jobId: string) => void;
+  // The job currently open in the details pane. Never collapsed — hiding the
+  // posting someone is reading is never what they meant.
+  currentJobId?: string | null;
 }
 
 /**
- * Bring every job card in `docs` in line with what memory says. Pure with
- * respect to storage — the caller supplies the index — so tests can drive it
- * directly.
+ * Bring every job card in `docs` in line with what memory says, and collapse
+ * the ones the user asked to hide. Pure with respect to storage — the caller
+ * supplies the index and settings — so tests can drive it directly.
  */
-export function decorateDocuments(docs: Document[], index: JobMemoryIndex): DecorationStats {
-  const stats: DecorationStats = { scanned: 0, decorated: 0, cleared: 0, truncated: false };
+export function decorateDocuments(
+  docs: Document[],
+  index: JobMemoryIndex,
+  options: DecorationOptions = {},
+): DecorationStats {
+  const settings = options.settings ?? DEFAULT_LIST_FILTERS;
+  const revealed = options.revealed ?? new Set<string>();
+  const currentJobId = options.currentJobId ?? null;
+
+  // The top document declares the member's UI language; the preload iframe
+  // often declares nothing, so take the first that says anything.
+  const language = docs.map((doc) => uiLanguage(doc)).find((lang) => lang !== "") ?? "";
+  const languageSupported = isLanguageSupported(language);
+  const filtering = settings.hidePromoted || settings.hideOpened;
+
+  const stats: DecorationStats = {
+    scanned: 0,
+    decorated: 0,
+    cleared: 0,
+    truncated: false,
+    hiddenPromoted: 0,
+    hiddenOpened: 0,
+    languageSupported,
+    language,
+  };
   const cards = scanAllJobCards(docs);
 
-  for (const { jobId, card } of cards) {
+  for (const { jobId, card, source } of cards) {
     if (stats.decorated >= MAX_DECORATIONS_PER_PASS) {
       stats.truncated = true;
       break;
@@ -463,6 +691,26 @@ export function decorateDocuments(docs: Document[], index: JobMemoryIndex): Deco
     stats.scanned += 1;
     const doc = card.ownerDocument;
     const entry = index.jobs[jobId] ?? null;
+
+    // --- hide, or put back ---------------------------------------------------
+    const collapsible =
+      filtering && source !== PANE_SOURCE && jobId !== currentJobId && !revealed.has(jobId);
+    const signals =
+      collapsible && languageSupported ? readCardSignals(card, language) : NO_SIGNALS;
+    const reason = collapsible ? hideReasonFor(entry, signals, settings) : null;
+
+    if (reason) {
+      collapseCard(card, reason, entry, () => options.onReveal?.(jobId));
+      if (reason === "promoted") stats.hiddenPromoted += 1;
+      else stats.hiddenOpened += 1;
+      stats.decorated += 1;
+      continue;
+    }
+    // Setting switched off, job revealed, or the card no longer matches.
+    if (card.hasAttribute(COLLAPSED_ATTR)) {
+      restoreCard(card);
+      stats.cleared += 1;
+    }
 
     if (!entry) {
       // Nothing remembered (or memory was pruned/cleared since). Leave the card
@@ -511,9 +759,39 @@ function isOwned(node: Node): boolean {
 
 export function startJobListDecoration(): void {
   let index: JobMemoryIndex | null = null;
+  let settings: ListFilterSettings = DEFAULT_LIST_FILTERS;
   let scheduled = false;
   let lastPassAt = 0;
+  let lastStatsKey = "";
+  // Jobs the user pulled back out of a stub. Session-scoped, and cleared on
+  // every navigation: revealing one ad is an undo, not a change of mind about
+  // the setting.
+  const revealed = new Set<string>();
   const observed = new WeakSet<Document>();
+
+  // Tell the side panel what the last pass did, so a short list can say why it
+  // is short. Only from a VISIBLE tab: a background tab decorating its own list
+  // must not overwrite the numbers for the one the user is looking at.
+  function publishStats(stats: DecorationStats): void {
+    if (document.visibilityState !== "visible") return;
+    const key = [
+      stats.scanned,
+      stats.hiddenPromoted,
+      stats.hiddenOpened,
+      stats.languageSupported,
+    ].join("|");
+    if (key === lastStatsKey) return;
+    lastStatsKey = key;
+    const payload: ListFilterStats = {
+      cards: stats.scanned,
+      hiddenPromoted: stats.hiddenPromoted,
+      hiddenOpened: stats.hiddenOpened,
+      languageSupported: stats.languageSupported,
+      language: stats.language,
+      at: Date.now(),
+    };
+    void setListFilterStats(payload);
+  }
 
   function pass(): void {
     scheduled = false;
@@ -522,7 +800,17 @@ export function startJobListDecoration(): void {
     try {
       const docs = candidateDocuments();
       observeDocuments(docs);
-      if (decorateDocuments(docs, index).truncated) schedulePass();
+      const stats = decorateDocuments(docs, index, {
+        settings,
+        revealed,
+        currentJobId: getJobIdFromUrl(),
+        onReveal: (jobId) => {
+          revealed.add(jobId);
+          schedulePass();
+        },
+      });
+      publishStats(stats);
+      if (stats.truncated) schedulePass();
     } catch (err) {
       // Never let a decoration bug break the page the user is actually trying
       // to use.
@@ -570,20 +858,44 @@ export function startJobListDecoration(): void {
   }
 
   void (async () => {
-    index = await readJobMemory();
+    [index, settings] = await Promise.all([readJobMemory(), getListFilters()]);
     schedulePass();
   })();
 
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName !== "local" || !(JOB_MEMORY_KEY in changes)) return;
-    const next = changes[JOB_MEMORY_KEY].newValue as JobMemoryIndex | undefined;
-    index = next ?? { version: 1, activeFiltersSig: null, jobs: {} };
-    schedulePass();
+    if (areaName !== "local") return;
+    let dirty = false;
+
+    if (JOB_MEMORY_KEY in changes) {
+      const next = changes[JOB_MEMORY_KEY].newValue as JobMemoryIndex | undefined;
+      index = next ?? { version: 1, activeFiltersSig: null, jobs: {} };
+      dirty = true;
+    }
+
+    if (LIST_FILTERS_KEY in changes) {
+      const next = changes[LIST_FILTERS_KEY].newValue as Partial<ListFilterSettings> | undefined;
+      settings = { ...DEFAULT_LIST_FILTERS, ...(next ?? {}) };
+      // Turning a filter back on should re-hide what the user revealed by hand;
+      // leaving them revealed would make the toggle look broken.
+      revealed.clear();
+      // The counts must be republished even when they come out identical — the
+      // panel needs to hear that this pass ran under the new setting.
+      lastStatsKey = "";
+      dirty = true;
+    }
+
+    if (dirty) schedulePass();
   });
 
   // The content script dispatches this on every SPA navigation (see the history
   // hook in content/index.ts), which is how we catch a move from the feed into
   // the jobs section.
-  window.addEventListener("locationchange", schedulePass);
+  window.addEventListener("locationchange", () => {
+    // A new search is a new list; hand-revealed cards from the old one should
+    // not stay revealed by job id in the new one.
+    revealed.clear();
+    lastStatsKey = "";
+    schedulePass();
+  });
   setInterval(schedulePass, SWEEP_MS);
 }

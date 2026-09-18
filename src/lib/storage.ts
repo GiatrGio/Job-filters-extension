@@ -1,4 +1,12 @@
-import type { JobMemoryIndex, StoredCoverLetter, StoredEvaluation, StoredFit } from "@/shared/types";
+import { DEFAULT_LIST_FILTERS } from "@/shared/types";
+import type {
+  JobMemoryIndex,
+  ListFilterSettings,
+  ListFilterStats,
+  StoredCoverLetter,
+  StoredEvaluation,
+  StoredFit,
+} from "@/shared/types";
 
 const LAST_EVAL_KEY = "lastEvaluation";
 const LAST_FIT_KEY = "lastFit";
@@ -84,4 +92,34 @@ export async function getJobMemoryIndex(): Promise<JobMemoryIndex | null> {
 
 export async function setJobMemoryIndex(value: JobMemoryIndex): Promise<void> {
   await chrome.storage.local.set({ [JOB_MEMORY_KEY]: value });
+}
+
+// List filters — what the content script collapses in LinkedIn's own results
+// list. Two keys, deliberately separate: the SETTINGS are the user's choice and
+// change rarely, while the STATS are rewritten by the content script as the
+// user scrolls. Keeping them apart means a stats write does not wake every
+// settings listener (and vice versa), which matters because the content script
+// re-runs a decoration pass on every settings change.
+export const LIST_FILTERS_KEY = "listFilters";
+export const LIST_FILTER_STATS_KEY = "listFilterStats";
+
+export async function getListFilters(): Promise<ListFilterSettings> {
+  const r = await chrome.storage.local.get(LIST_FILTERS_KEY);
+  const stored = r[LIST_FILTERS_KEY] as Partial<ListFilterSettings> | undefined;
+  // Spread over the defaults rather than trusting the blob: a settings object
+  // written by an older build is missing whichever key we added since.
+  return { ...DEFAULT_LIST_FILTERS, ...(stored ?? {}) };
+}
+
+export async function setListFilters(value: ListFilterSettings): Promise<void> {
+  await chrome.storage.local.set({ [LIST_FILTERS_KEY]: value });
+}
+
+export async function getListFilterStats(): Promise<ListFilterStats | null> {
+  const r = await chrome.storage.local.get(LIST_FILTER_STATS_KEY);
+  return (r[LIST_FILTER_STATS_KEY] as ListFilterStats) ?? null;
+}
+
+export async function setListFilterStats(value: ListFilterStats): Promise<void> {
+  await chrome.storage.local.set({ [LIST_FILTER_STATS_KEY]: value });
 }

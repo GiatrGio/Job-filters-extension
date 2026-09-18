@@ -27,6 +27,7 @@ import { CoverLetterButton } from "./components/CoverLetterButton";
 import { CompanyResearchLinks } from "./components/CompanyResearchLinks";
 import { AccountButton } from "./components/AccountButton";
 import { CoachBubble } from "./components/CoachBubble";
+import { ListFilterControls } from "./components/ListFilterControls";
 import { TrackerStatusChip } from "./components/TrackerStatusChip";
 import { SignInPanel } from "./components/SignInPanel";
 
@@ -585,6 +586,10 @@ export default function App() {
             <AccountButton />
           </div>
         )}
+        {/* List filters act on LinkedIn's results list, not on the job below,
+            so they sit above the job card rather than inside it. Renders
+            nothing unless the user is on a results list or has a filter on. */}
+        {signedIn === true && <ListFilterControls />}
         {evalView}
       </main>
 
