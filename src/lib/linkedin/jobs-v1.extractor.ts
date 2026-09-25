@@ -27,6 +27,19 @@
 // ("<Title> | <Company> | LinkedIn"), the one hook stable across every variant.
 // The description still scrapes via the anchor fallback. Reproduced by
 // tests/fixtures/granular-energy-broken.html.
+//
+// 2026-09-21: On /jobs/search/ the details pane loads in two steps. First the
+// title and the description container show up, with the "About the job" <h2>
+// already inside `#job-details`. The description body, company and location
+// arrive a moment later, with skeleton placeholders in between. We took the
+// heading as the whole description: the outcome was "partial" (company and
+// location still empty), so the job was evaluated against 13 characters and
+// that result was cached. A description container that holds nothing beyond
+// its headings now counts as still loading. We return nothing so the registry
+// polls again, and we do NOT fall back to the anchor heuristic: on a loading
+// page it climbs until it finds 200 characters, which means the results list,
+// and would hand the other jobs' cards to the LLM. Reproduced by the
+// search-pane-loading test in tests/linkedin.test.ts.
 
 import { firstTextWithSource, getText } from "./dom";
 import { jobMetaFromDocTitle } from "./identity";
@@ -92,9 +105,32 @@ function descriptionByAnchor(root: Document): FieldProvenance {
   return value ? { value, source: "anchor" } : { value: null, source: null };
 }
 
+// Below this much text past the headings, a description container has not been
+// filled in yet (see the 2026-09-21 note). Real postings are far longer.
+const MIN_DESCRIPTION_CHARS = 50;
+
+// The container's text without its headings, whitespace collapsed. Only used to
+// decide whether the body has rendered — the description we send keeps the
+// heading, as before.
+function bodyTextLength(el: HTMLElement): number {
+  const clone = el.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll("h1, h2, h3, h4, h5, h6, script, style, noscript").forEach((n) => n.remove());
+  return (clone.textContent ?? "").replace(/\s+/g, " ").trim().length;
+}
+
 function readDescription(doc: Document): FieldProvenance {
-  const structured = firstTextWithSource(DESCRIPTION_SELECTORS, doc);
-  if (structured.value) return structured;
+  let containerPresent = false;
+  for (const sel of DESCRIPTION_SELECTORS) {
+    const el = doc.querySelector<HTMLElement>(sel);
+    if (!el) continue;
+    containerPresent = true;
+    if (bodyTextLength(el) < MIN_DESCRIPTION_CHARS) continue;
+    const value = getText(el);
+    if (value) return { value, source: sel };
+  }
+  // The container exists but only has its heading, so LinkedIn is mid-load
+  // rather than using different markup. Report nothing so the caller polls again.
+  if (containerPresent) return { value: null, source: null };
   return descriptionByAnchor(doc);
 }
 

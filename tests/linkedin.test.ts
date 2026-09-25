@@ -120,6 +120,68 @@ describe("jobsV1Extractor.extract", () => {
     expect(result.fields.description.source).toBe("#job-details");
   });
 
+  // Trimmed from the diagnostic snapshot for job 4467354815 (2026-09-21):
+  // /jobs/search/ captured while the details pane was still loading. The title
+  // and the "About the job" heading had rendered; the body, company and
+  // location had not.
+  const searchPane = (company: string, body: string) => `
+    <main class="scaffold-layout__list-detail">
+      <div class="scaffold-layout__list-detail-inner">
+        <div class="scaffold-layout__list">
+          <ul>
+            <li data-occludable-job-id="4467354815">
+              <div class="artdeco-entity-lockup__title"><a><strong>Coding Tutor</strong></a></div>
+              <div class="artdeco-entity-lockup__subtitle"><span>Mindora World</span></div>
+              <div class="artdeco-entity-lockup__caption"><ul><li><span>Mumbai, Maharashtra, India (Remote)</span></li></ul></div>
+            </li>
+            <li data-occludable-job-id="4467851475">
+              <div class="artdeco-entity-lockup__title"><a><strong>The Core Engineering - Payments Tech - Vice President - Hyderabad</strong></a></div>
+              <div class="artdeco-entity-lockup__subtitle"><span>Goldman Sachs</span></div>
+              <div class="artdeco-entity-lockup__caption"><ul><li><span>Hyderabad, Telangana, India (On-site)</span></li></ul></div>
+            </li>
+          </ul>
+        </div>
+        <div class="scaffold-layout__detail jobs-search__job-details">
+          <div class="job-details-jobs-unified-top-card__job-title"><h1><a>Coding Tutor</a></h1></div>
+          <div class="job-details-jobs-unified-top-card__primary-description-container">
+            <span class="job-details-jobs-unified-top-card__company-name">${company}</span>
+          </div>
+          <article class="jobs-description__container">
+            <div class="jobs-description__content">
+              <div class="jobs-box__html-content" id="job-details">
+                <h2 class="text-heading-large"> About the job </h2>
+                <div class="mt4">${body}</div>
+              </div>
+              <div class="jobs-description__details">
+                <div role="status"><div class="scaffold-skeleton-text scaffold-skeleton--shimmer"></div></div>
+              </div>
+            </div>
+          </article>
+          <div class="artdeco-loader"><div class="a11y-text" role="alert">Loading job details</div></div>
+        </div>
+      </div>
+    </main>`;
+
+  it("waits (outcome 'failed') while the description container holds only its heading", () => {
+    const result = jobsV1Extractor.extract(ctxFrom(searchPane("", ""), "(24) Search all Jobs | LinkedIn"));
+    // Not "partial" with "About the job" as the description, and not the
+    // anchor heuristic climbing to the results list either.
+    expect(result.outcome).toBe("failed");
+    expect(result.job).toBeNull();
+    expect(result.fields.description).toEqual({ value: null, source: null });
+  });
+
+  it("reads the same pane once LinkedIn has filled it in", () => {
+    const result = jobsV1Extractor.extract(
+      ctxFrom(searchPane("<a>Mindora World</a>", `<p>${LONG_DESC}</p>`), "(24) Search all Jobs | LinkedIn"),
+    );
+    expect(result.outcome).toBe("ok");
+    expect(result.job?.job_company).toBe("Mindora World");
+    expect(result.job?.job_description).toContain("backend engineer");
+    expect(result.job?.job_description).not.toContain("Goldman Sachs");
+    expect(result.fields.description.source).toBe("#job-details");
+  });
+
   it("outcome 'failed' (no job) when no description can be found", () => {
     const result = jobsV1Extractor.extract(
       ctxFrom(`<div>nothing useful here</div>`, "(14) LinkedIn"),
