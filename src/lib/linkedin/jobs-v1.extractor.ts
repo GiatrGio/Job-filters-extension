@@ -27,6 +27,29 @@
 // ("<Title> | <Company> | LinkedIn"), the one hook stable across every variant.
 // The description still scrapes via the anchor fallback. Reproduced by
 // tests/fixtures/granular-energy-broken.html.
+//
+// 2026-09-21: On /jobs/search/ the details pane loads in two steps. First the
+// title and the description container show up, with the "About the job" <h2>
+// already inside `#job-details`. The description body, company and location
+// arrive a moment later, with skeleton placeholders in between. We took the
+// heading as the whole description: the outcome was "partial" (company and
+// location still empty), so the job was evaluated against 13 characters and
+// that result was cached. A description container that holds nothing beyond
+// its headings now counts as still loading. We return nothing so the registry
+// polls again, and we do NOT fall back to the anchor heuristic: on a loading
+// page it climbs until it finds 200 characters, which means the results list,
+// and would hand the other jobs' cards to the LLM. Reproduced by the
+// search-pane-loading test in tests/linkedin.test.ts.
+//
+// 2026-09-25: A failure is not always breakage. On a fresh load of
+// /jobs/search/ the details pane sat on LinkedIn's own spinner for longer than
+// the registry's 8s wait: the snapshot for job 4470947770 held nothing in the
+// pane but an `artdeco-loader`. We showed the "LinkedIn changed" wall and spent
+// the session's one diagnostic on a page that had simply not loaded yet. A
+// failed result now says whether that loader is still up (`loading`), and the
+// content script keeps re-reading the job instead of giving up on it (see
+// src/content/recovery.ts). Reproduced by the pane-still-loading tests in
+// tests/linkedin.test.ts.
 
 import { firstTextWithSource, getText } from "./dom";
 import { jobMetaFromDocTitle } from "./identity";
@@ -72,6 +95,19 @@ const DESCRIPTION_SELECTORS = [
 // treating it as required would make almost every job "partial".
 const REQUIRED_FOR_OK: JobField[] = ["title", "company", "description"];
 
+// LinkedIn's own loading indicator in the job-details column. It is in both
+// loading-state snapshots we have: 2026-09-21 (title and heading rendered, the
+// body not yet) and 2026-09-25 (nothing but the spinner). Classic
+// /jobs/search/ only; the new UI's loader has not been captured yet.
+const LOADING_SELECTORS = [
+  ".jobs-search__job-details .artdeco-loader",
+  ".scaffold-layout__detail .artdeco-loader",
+];
+
+function paneIsLoading(doc: Document): boolean {
+  return LOADING_SELECTORS.some((sel) => doc.querySelector(sel) !== null);
+}
+
 // Locale-tolerant-ish fallback for the description when our selectors miss:
 // find the smallest element that still contains the whole "About the job"
 // block. Used only when the structured selectors fail (e.g. the vanilla preload
@@ -92,9 +128,32 @@ function descriptionByAnchor(root: Document): FieldProvenance {
   return value ? { value, source: "anchor" } : { value: null, source: null };
 }
 
+// Below this much text past the headings, a description container has not been
+// filled in yet (see the 2026-09-21 note). Real postings are far longer.
+const MIN_DESCRIPTION_CHARS = 50;
+
+// The container's text without its headings, whitespace collapsed. Only used to
+// decide whether the body has rendered — the description we send keeps the
+// heading, as before.
+function bodyTextLength(el: HTMLElement): number {
+  const clone = el.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll("h1, h2, h3, h4, h5, h6, script, style, noscript").forEach((n) => n.remove());
+  return (clone.textContent ?? "").replace(/\s+/g, " ").trim().length;
+}
+
 function readDescription(doc: Document): FieldProvenance {
-  const structured = firstTextWithSource(DESCRIPTION_SELECTORS, doc);
-  if (structured.value) return structured;
+  let containerPresent = false;
+  for (const sel of DESCRIPTION_SELECTORS) {
+    const el = doc.querySelector<HTMLElement>(sel);
+    if (!el) continue;
+    containerPresent = true;
+    if (bodyTextLength(el) < MIN_DESCRIPTION_CHARS) continue;
+    const value = getText(el);
+    if (value) return { value, source: sel };
+  }
+  // The container exists but only has its heading, so LinkedIn is mid-load
+  // rather than using different markup. Report nothing so the caller polls again.
+  if (containerPresent) return { value: null, source: null };
   return descriptionByAnchor(doc);
 }
 
@@ -175,6 +234,6 @@ export const jobsV1Extractor: JobExtractor = {
       location: fromTitle.location ? { value: fromTitle.location, source: "doc-title" } : { value: null, source: null },
       description: { value: null, source: null },
     };
-    return assemble(ctx.jobId, fields);
+    return { ...assemble(ctx.jobId, fields), loading: ctx.documents.some(paneIsLoading) };
   },
 };

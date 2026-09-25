@@ -133,13 +133,19 @@ async function handleScrapedJob(job: ScrapedJob, diagnostics?: DomDiagnosticsPay
   await Promise.all([evaluateJob(job), evaluateFit(job)]);
 }
 
-async function handleScrapeFailed(jobId: string, diagnostics: DomDiagnosticsPayload): Promise<void> {
-  void maybeSendDiagnostics(diagnostics);
+async function handleScrapeFailed(
+  message: Extract<ExtensionMessage, { type: "SCRAPE_FAILED" }>,
+): Promise<void> {
+  // Only an unreadable page carries diagnostics. A job LinkedIn has not
+  // finished loading says nothing about its markup, and must not spend the
+  // session's one report (2026-09-25).
+  if (message.diagnostics) void maybeSendDiagnostics(message.diagnostics);
   if (!isSidepanelOpen()) {
     return;
   }
-  // Show the "LinkedIn changed" wall instead of a half-broken result.
-  await forwardToSidepanel({ type: "SCRAPE_FAILED", jobId, diagnostics });
+  // The wall (or the "waiting for LinkedIn" card) instead of a half-broken
+  // result. The ~50KB snapshot stays here; the panel only needs the reason.
+  await forwardToSidepanel({ type: "SCRAPE_FAILED", jobId: message.jobId, reason: message.reason });
 }
 
 // Best-effort, fire-and-forget DOM telemetry. Never disrupts the user: any
@@ -220,7 +226,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, _sendR
     return false;
   }
   if (message.type === "SCRAPE_FAILED") {
-    void handleScrapeFailed(message.jobId, message.diagnostics);
+    void handleScrapeFailed(message);
     return false;
   }
   if (message.type === "LOG_JOB_VISIT") {

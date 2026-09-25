@@ -1,11 +1,21 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, CircleArrowUp, HelpCircle, ListChecks, RefreshCw, Search, Wrench } from "lucide-react";
+import {
+  CheckCircle2,
+  CircleArrowUp,
+  HelpCircle,
+  ListChecks,
+  LoaderCircle,
+  RefreshCw,
+  Search,
+  Wrench,
+} from "lucide-react";
 import type {
   Application,
   EvaluateFitResponse,
   ExtensionMessage,
   FilterProfileWithFilters,
   MeResponse,
+  ScrapeFailureReason,
   StoredEvaluation,
   UsageOut,
 } from "@/shared/types";
@@ -27,6 +37,7 @@ import { CoverLetterButton } from "./components/CoverLetterButton";
 import { CompanyResearchLinks } from "./components/CompanyResearchLinks";
 import { AccountButton } from "./components/AccountButton";
 import { CoachBubble } from "./components/CoachBubble";
+import { ListFilterControls } from "./components/ListFilterControls";
 import { TrackerStatusChip } from "./components/TrackerStatusChip";
 import { SignInPanel } from "./components/SignInPanel";
 
@@ -38,7 +49,7 @@ type Status =
   | { kind: "idle" }
   | { kind: "loading"; jobId: string }
   | { kind: "ready"; evaluation: StoredEvaluation; cached: boolean }
-  | { kind: "scrape_failed"; jobId: string }
+  | { kind: "scrape_failed"; jobId: string; reason: ScrapeFailureReason }
   | { kind: "error"; message: string; status?: number; plan?: string; usage?: UsageOut };
 
 // Fit is tracked separately from the evaluation Status because it arrives on
@@ -277,7 +288,7 @@ export default function App() {
         applyEvaluationAccountSnapshot(msg.response.plan, msg.response.usage);
       } else if (msg.type === "SCRAPE_FAILED") {
         setTrackedJobLimit(null);
-        setStatus({ kind: "scrape_failed", jobId: msg.jobId });
+        setStatus({ kind: "scrape_failed", jobId: msg.jobId, reason: msg.reason });
       } else if (msg.type === "EVALUATION_ERROR") {
         applyEvaluationAccountSnapshot(msg.plan, msg.usage);
         setStatus({
@@ -434,7 +445,7 @@ export default function App() {
     }
 
     if (status.kind === "scrape_failed") {
-      return <LinkedInChangedWall />;
+      return status.reason === "loading" ? <WaitingForLinkedIn /> : <LinkedInChangedWall />;
     }
 
     if (status.kind === "error") {
@@ -588,6 +599,11 @@ export default function App() {
         {evalView}
       </main>
 
+      {/* List filters act on LinkedIn's results list, not on the job above,
+          so they are pinned in the panel's frame next to the footer instead
+          of scrolling with the job. */}
+      {signedIn === true && <ListFilterControls />}
+
       <footer className="border-t px-3 py-2 text-xs text-muted-foreground">
         {showFreeUsageWarning && (
           <p className="mb-1 w-full text-center font-medium text-muted-foreground">
@@ -688,6 +704,37 @@ function LinkedInChangedWall() {
         <button
           onClick={retry}
           className="mt-4 w-full rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+        >
+          Try again
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// Shown when LinkedIn's own loader was still up after our wait: the job has not
+// arrived yet, which is not the same as a page we cannot read — so none of the
+// wall's "LinkedIn changed" and "we've been notified" (2026-09-25). The content
+// script keeps re-reading the job and this card is replaced by the evaluation
+// the moment it renders; "Try again" is only there for the impatient.
+function WaitingForLinkedIn() {
+  function retry() {
+    chrome.runtime.sendMessage({ type: "REQUEST_RESCAN" } satisfies ExtensionMessage).catch(() => {});
+  }
+
+  return (
+    <div className="flex min-h-full flex-col justify-center p-4 text-sm">
+      <div className="mx-auto w-full max-w-sm rounded-lg border bg-card p-4 text-card-foreground shadow-sm">
+        <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-md bg-primary/10 text-primary">
+          <LoaderCircle size={20} className="animate-spin" aria-hidden="true" />
+        </div>
+        <h2 className="text-base font-semibold text-foreground">Waiting for LinkedIn</h2>
+        <p className="mt-2 leading-relaxed text-muted-foreground">
+          LinkedIn is still loading this job. We&apos;ll check it as soon as it appears.
+        </p>
+        <button
+          onClick={retry}
+          className="mt-4 w-full rounded-md border bg-background px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent"
         >
           Try again
         </button>

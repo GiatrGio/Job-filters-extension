@@ -48,13 +48,30 @@ export function scrapeJob(): ScrapedJob | null {
 // Poll until an extractor produces a usable result (ok/partial), or until the
 // timeout — at which point we resolve the last (failed) result so the caller
 // can show the wall. Resolves null only when the page never had a job id.
+//
+// Each poll reads the job id from the URL afresh, so a wait follows the user to
+// another job. That job gets a full timeout of its own: the clock restarts when
+// the id changes, instead of the new job inheriting whatever was left of the
+// old one's (2026-09-25).
 export function waitForJobContent(
   { timeoutMs = 8000, pollMs = 250 }: { timeoutMs?: number; pollMs?: number } = {},
 ): Promise<ExtractionResult | null> {
   return new Promise((resolve) => {
-    const start = Date.now();
+    let start = Date.now();
+    let waitingFor: string | null = null;
     const tick = () => {
-      const result = extractJob();
+      let result: ExtractionResult | null = null;
+      try {
+        result = extractJob();
+      } catch {
+        // A document torn down mid-read. Treat it as "nothing yet": a tick that
+        // throws would leave this promise unsettled, and the content script
+        // runs one wait at a time.
+      }
+      if (result && result.jobId !== waitingFor) {
+        waitingFor = result.jobId;
+        start = Date.now();
+      }
       const timedOut = Date.now() - start > timeoutMs;
 
       if (result === null) {

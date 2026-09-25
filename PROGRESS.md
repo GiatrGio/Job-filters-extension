@@ -138,3 +138,39 @@
 - The CORS allowlist is driven by the extension ID, which changes between
   machines and between packed/unpacked installs. Dev requires pasting the
   unpacked ID into backend `ALLOWED_ORIGINS`; prod will use the Web Store ID.
+
+## List filters — hiding promoted / already-opened jobs (2026-09-18, revised 2026-09-25)
+
+Two opt-in switches that fold cards in LinkedIn's own results list. The first
+version shipped in 0.5.1 and was pulled for looking buggy; this is the revised
+one. See the "List filters" section in CLAUDE.md for the rules. Worth knowing
+while working on it:
+
+- **The old UI's virtualiser is the constraint.** `/jobs/search/` renders ~7 of
+  25 results in a sliding window and never renders them all at once, so
+  "render everything, then hide" isn't available. Hiding the rendered cards
+  with `display: none` leaves the unrendered placeholders permanently blank
+  (measured: the list stayed 2340px tall with nothing in it, even when
+  scrolling). That's why cards fold to a row instead of being removed.
+- **Space recovered is per visible card, not per search.** A 134px card becomes
+  a ~28px row, but the 18 unrendered placeholders keep their reserved height
+  until they render, so the scrollbar shrinks less than the screen does.
+- **What made 0.5.1 look buggy, and the fix.** (1) Each job folded as soon as
+  the user moved on from it, so the list jumped under the cursor. Now "opened"
+  is judged when a card first appears in a search, and a job that has been
+  open in this search never folds (`ListSession` in `decorate.ts`). (2) Cards
+  shown again re-folded on the next click, because a `currentJobId` change
+  reset them. Now only a new search does (`searchKeyOf`, an allowlist of
+  result-defining params). (3) The panel block sat above the job header. It is
+  now a strip pinned above the footer. (4) "N of 25 hidden" quoted the
+  virtualised window as if it were the whole search. Now it just says "N hidden".
+- **Only the harness is verified so far.** The 2026-09-25 revision was checked
+  against a mock list page, not live LinkedIn. Re-check on both
+  `/jobs/search/` and `/jobs/search-results/` before release (LinkedIn is
+  retiring the classic search).
+- **`/jobs/search-results/` carries no promoted label**, so the Promoted switch
+  is a no-op there by construction. If LinkedIn starts labelling them, the
+  lexicon in `signals.ts` should pick it up with no other change.
+- **The lexicon is English-only on purpose.** Every entry has to be read off a
+  live page in that locale. `document.documentElement.lang` gates it and the
+  panel explains the gap; guessing translations would hide the wrong jobs.

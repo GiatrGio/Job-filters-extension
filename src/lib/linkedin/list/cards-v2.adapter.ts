@@ -27,12 +27,24 @@ const ID_SOURCES: { selector: string; attribute: string; label: string }[] = [
   { selector: "[data-job-id]", attribute: "data-job-id", label: "data-job-id" },
 ];
 
+const CONTROLS = "button, a, input, select, textarea";
+
 // LinkedIn job ids are long numbers; the attribute may wrap one in a prefix
 // (`job-card-component-ref-4403602807`) or hold a non-numeric sentinel
 // (`data-job-id="search"` appears on the list container itself).
 function jobIdFrom(value: string | null): string | null {
   const match = (value ?? "").match(/(\d{6,})/);
   return match ? match[1] : null;
+}
+
+/** The job whose card `el` sits in, read off the card's own id attribute. */
+export function jobIdFromCardAttributes(el: Element): string | null {
+  for (const { selector, attribute } of ID_SOURCES) {
+    const card = el.closest(selector);
+    const jobId = card ? jobIdFrom(card.getAttribute(attribute)) : null;
+    if (jobId) return jobId;
+  }
+  return null;
 }
 
 export const jobCardsV2Adapter: JobListAdapter = {
@@ -45,6 +57,11 @@ export const jobCardsV2Adapter: JobListAdapter = {
       for (const el of Array.from(doc.querySelectorAll<HTMLElement>(selector))) {
         const jobId = jobIdFrom(el.getAttribute(attribute));
         if (!jobId) continue;
+        // A control is never a card. The classic details pane's Easy Apply
+        // button carries `data-job-id` too (live, 2026-09-25): it was badged,
+        // with the chips drawn inside the button. Checked by tag, not role —
+        // the new UI's whole card is a div with role="button".
+        if (el.matches(CONTROLS) || el.closest("button")) continue;
         // A virtualised list keeps empty placeholders for cards that have not
         // rendered yet. Badging one would put a chip row on a blank box; when
         // it fills in, the observer brings us back.

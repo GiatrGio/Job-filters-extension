@@ -359,6 +359,14 @@ export interface DomDiagnosticsPayload {
   captured_at: string; // ISO
 }
 
+// Why a job could not be read.
+//   loading    — LinkedIn's own loader was still up in the job-details pane:
+//                the job has not arrived yet. The panel says it is waiting, and
+//                no diagnostic is sent.
+//   unreadable — the page finished loading and we still found no description:
+//                the "LinkedIn changed" wall, plus a diagnostic.
+export type ScrapeFailureReason = "loading" | "unreadable";
+
 // Messages exchanged between content script, background worker, and side panel.
 export type ExtensionMessage =
   // diagnostics is attached on a "partial" scrape (description present, identity
@@ -379,9 +387,17 @@ export type ExtensionMessage =
       plan?: string;
       usage?: UsageOut;
     }
-  // Sent when extraction failed outright (no description anywhere). The side
-  // panel shows the "LinkedIn changed" wall; the background fires a diagnostic.
-  | { type: "SCRAPE_FAILED"; jobId: string; diagnostics: DomDiagnosticsPayload }
+  // Sent when extraction failed outright (no description anywhere). `reason`
+  // picks what the side panel shows; see ScrapeFailureReason. Diagnostics ride
+  // along only when there is something to diagnose (an "unreadable" page), and
+  // the background fires them. The content script keeps re-reading the job
+  // after this, so a later JOB_SCRAPED for it can still replace the card.
+  | {
+      type: "SCRAPE_FAILED";
+      jobId: string;
+      reason: ScrapeFailureReason;
+      diagnostics?: DomDiagnosticsPayload;
+    }
   // Sent by the content script once a job has stayed on screen long enough to
   // count as a real visit (see the dwell gate in src/content/index.ts). Kept
   // separate from JOB_SCRAPED because that message fires as soon as the DOM is
@@ -390,6 +406,9 @@ export type ExtensionMessage =
   | { type: "LOG_JOB_VISIT"; jobId: string; title?: string | null }
   | { type: "RESCAN" }
   | { type: "REQUEST_RESCAN" }
+  // Side panel → the active tab's content script: "Show" (reveal: true) unfolds
+  // every hidden card until the next search, "Hide again" (false) undoes it.
+  | { type: "LIST_FILTER_REVEAL"; reveal: boolean }
   | { type: "SIDEPANEL_HEARTBEAT" }
   | { type: "SIDEPANEL_READY" }
   | { type: "GET_LAST_RESULT" };
@@ -471,4 +490,46 @@ export interface JobMemoryIndex {
   // decide whether a remembered verdict is still valid.
   activeFiltersSig: string | null;
   jobs: Record<string, JobMemoryEntry>;
+}
+
+// --- List filters (hiding promoted / already-opened jobs) ------------------
+// Device-local preferences for what the content script collapses in LinkedIn's
+// own results list. Opt-in: both default to false, because changing a page the
+// user did not ask us to change is not something to do by default.
+
+export interface ListFilterSettings {
+  // LinkedIn's "Promoted" label — an ad slot the hirer paid for.
+  hidePromoted: boolean;
+  // Jobs the user has already opened. Answered primarily from OUR job memory
+  // (see JobMemoryIndex), which is language-independent and works on both of
+  // LinkedIn's results UIs, and additionally from LinkedIn's own "Viewed"
+  // label where we can read it.
+  hideOpened: boolean;
+}
+
+export const DEFAULT_LIST_FILTERS: ListFilterSettings = {
+  hidePromoted: false,
+  hideOpened: false,
+};
+
+// What the last decoration pass actually did, so the side panel can say
+// "6 hidden" instead of leaving a short list unexplained. Written by the
+// content script of the VISIBLE tab only — a background tab must not overwrite
+// the numbers for the list the user is looking at.
+export interface ListFilterStats {
+  // Cards the pass looked at (a virtualised list renders only a window of its
+  // results, so this is "in view", not "in the search" — which is why the panel
+  // never quotes it as a total). 0 means there is no list on screen.
+  cards: number;
+  hiddenPromoted: number;
+  hiddenOpened: number;
+  // Cards a switch would fold but the user asked to see. Optional because
+  // stats written by 0.5.1 lack it.
+  revealed?: number;
+  // False when LinkedIn's UI language is one we have no label lexicon for. We
+  // then hide nothing rather than guess, and the panel explains why.
+  languageSupported: boolean;
+  // LinkedIn's UI language as the page declares it ('en', 'nl', …).
+  language: string;
+  at: number;
 }

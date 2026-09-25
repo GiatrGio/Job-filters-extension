@@ -51,6 +51,12 @@ export interface ExtractionResult {
   // Field names that came back null, in a stable order. Drives the wall-vs-
   // evaluate decision and the diagnostic summary, e.g. ["title", "company"].
   missing: JobField[];
+  // Set on a "failed" result when LinkedIn's own loading indicator was still up
+  // in the job-details pane: the job has not arrived yet, which is a different
+  // thing from markup we cannot read. It picks the side panel's "waiting for
+  // LinkedIn" card over the "LinkedIn changed" wall, and holds back the
+  // diagnostic (2026-09-25).
+  loading?: boolean;
 }
 
 // Everything an extractor needs to read a job, gathered once by the registry so

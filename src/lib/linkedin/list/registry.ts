@@ -11,8 +11,9 @@
 // heuristic climb from a link, so cards-v2 goes first and wins the de-duplication.
 
 import { candidateDocuments } from "../dom";
+import { getJobIdFromUrl } from "../identity";
 import { jobCardsV1Adapter } from "./cards-v1.adapter";
-import { jobCardsV2Adapter } from "./cards-v2.adapter";
+import { jobCardsV2Adapter, jobIdFromCardAttributes } from "./cards-v2.adapter";
 import type { JobCardRef, JobListAdapter, JobListScan } from "./types";
 
 const ADAPTERS: JobListAdapter[] = [jobCardsV2Adapter, jobCardsV1Adapter];
@@ -80,4 +81,15 @@ export function scanAllJobCards(docs: Document[] = candidateDocuments()): JobCar
     }
   }
   return cards;
+}
+
+// The job a click landed on, if it landed on one: the id on the card itself
+// (cards-v2), else the job link it was inside (cards-v1). Used to note which
+// jobs the user opened during a search, so they are not folded as soon as the
+// user moves on to the next one.
+export function jobIdAt(target: Element): string | null {
+  const fromCard = jobIdFromCardAttributes(target);
+  if (fromCard) return fromCard;
+  const link = target.closest('a[href*="/jobs/view/"], a[href*="currentJobId="]');
+  return link ? getJobIdFromUrl(link.getAttribute("href") ?? "") : null;
 }
